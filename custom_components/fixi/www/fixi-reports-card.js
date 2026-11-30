@@ -1,4 +1,16 @@
 class FixiReportsCard extends HTMLElement {
+  static getConfigElement() {
+    return document.createElement("fixi-reports-card-editor");
+  }
+
+  static getStubConfig() {
+    return {
+      title: "Nearby Fixi reports",
+      max_reports: 30,
+      show_attachments: true,
+    };
+  }
+
   setConfig(config) {
     if (!config || typeof config !== "object") {
       throw new Error("A Fixi reports card configuration is required");
@@ -85,7 +97,7 @@ class FixiReportsCard extends HTMLElement {
   _getReports() {
     const states = this._hass.states || {};
     const registry = this._hass.entities || {};
-    const allowedEntities = this.config.entities
+    const allowedEntities = this.config.entities?.length
       ? new Set(this.config.entities)
       : null;
 
@@ -201,8 +213,77 @@ class FixiReportsCard extends HTMLElement {
   }
 }
 
+class FixiReportsCardEditor extends HTMLElement {
+  setConfig(config) {
+    this._config = {
+      title: "Fixi reports",
+      max_reports: 50,
+      show_attachments: true,
+      show_unavailable: false,
+      ...config,
+    };
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  _render() {
+    if (!this._config || !this._hass) {
+      return;
+    }
+
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: "open" });
+    }
+
+    const form = document.createElement("ha-form");
+    form.hass = this._hass;
+    form.data = this._config;
+    form.schema = [
+      { name: "title", selector: { text: {} } },
+      {
+        name: "entities",
+        selector: { entity: { multiple: true, filter: { domain: "sensor" } } },
+      },
+      {
+        name: "max_reports",
+        selector: { number: { min: 1, max: 200, step: 1, mode: "box" } },
+      },
+      { name: "show_attachments", selector: { boolean: {} } },
+      { name: "show_unavailable", selector: { boolean: {} } },
+    ];
+    form.computeLabel = ({ name }) =>
+      ({
+        title: "Title",
+        entities: "Entities (leave empty to show all Fixi reports)",
+        max_reports: "Maximum reports",
+        show_attachments: "Show attachments",
+        show_unavailable: "Show unavailable reports",
+      })[name];
+    form.addEventListener("value-changed", (event) => {
+      this._config = { ...this._config, ...event.detail.value };
+      this.dispatchEvent(
+        new CustomEvent("config-changed", {
+          detail: { config: this._config },
+          bubbles: true,
+          composed: true,
+        }),
+      );
+    });
+
+    this.shadowRoot.replaceChildren(form);
+  }
+}
+
 if (!customElements.get("fixi-reports-card")) {
   customElements.define("fixi-reports-card", FixiReportsCard);
+}
+
+if (!customElements.get("fixi-reports-card-editor")) {
+  customElements.define("fixi-reports-card-editor", FixiReportsCardEditor);
 }
 
 window.customCards = window.customCards || [];
@@ -210,4 +291,5 @@ window.customCards.push({
   type: "fixi-reports-card",
   name: "Fixi Reports",
   description: "Displays nearby Fixi reports, their status, and attachments.",
+  documentationURL: "https://github.com/ping-localhost/fixi",
 });

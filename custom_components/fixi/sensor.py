@@ -6,12 +6,11 @@ from datetime import timedelta
 from typing import Any
 
 import requests
-import voluptuous as vol
 from aiohttp import ClientError, ClientTimeout
-from homeassistant.components.sensor import PLATFORM_SCHEMA, SensorEntity
+from homeassistant.components.sensor import SensorEntity
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_COUNT, CONF_LATITUDE, CONF_LONGITUDE, CONF_RADIUS
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
@@ -20,39 +19,22 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 from .api import API_BASE_URL, FixiApiError, decode_json_payload, get_headers
+from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-DOMAIN = "fixi"
 MIN_TIME_BETWEEN_UPDATES = timedelta(minutes=30)
 REQUEST_TIMEOUT = ClientTimeout(total=15)
 DETAIL_CONCURRENCY = 4
 
-PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
-    {
-        vol.Required(CONF_LATITUDE): vol.All(
-            vol.Coerce(float), vol.Range(min=-90, max=90)
-        ),
-        vol.Required(CONF_LONGITUDE): vol.All(
-            vol.Coerce(float), vol.Range(min=-180, max=180)
-        ),
-        vol.Optional(CONF_RADIUS, default=1000): vol.All(
-            vol.Coerce(float), vol.Range(min=0)
-        ),
-        vol.Optional(CONF_COUNT, default=50): vol.All(
-            cv.positive_int, vol.Range(min=1)
-        ),
-    }
-)
 
-
-async def async_setup_platform(
+async def async_setup_entry(
     hass: HomeAssistant,
-    config: dict[str, Any],
+    config_entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
-    discovery_info: dict[str, Any] | None = None,
 ) -> None:
-    """Set up Fixi report sensors from YAML configuration."""
+    """Set up Fixi report sensors from a config entry."""
+    config = {**config_entry.data, **config_entry.options}
     coordinator = FixiDataUpdateCoordinator(
         hass,
         config[CONF_LATITUDE],
