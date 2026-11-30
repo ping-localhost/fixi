@@ -42,6 +42,10 @@ class FixiReportsCard extends HTMLElement {
     return 4;
   }
 
+  getGridOptions() {
+    return { columns: "full", rows: "auto" };
+  }
+
   render() {
     if (!this.config || !this._hass) {
       return;
@@ -55,37 +59,74 @@ class FixiReportsCard extends HTMLElement {
     const style = document.createElement("style");
     style.textContent = `
       :host { display: block; }
-      ha-card { padding: 16px; }
-      h1 { font-size: 1.25rem; margin: 0 0 16px; }
-      .reports { display: grid; gap: 12px; }
-      .report { border: 1px solid var(--divider-color); border-radius: 8px; padding: 14px; }
-      .heading { align-items: baseline; display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
-      h2 { font-size: 1.05rem; margin: 0; }
-      .muted, .meta { color: var(--secondary-text-color); }
-      .address { font-weight: 500; margin: 8px 0; }
-      .description { line-height: 1.45; margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-      .meta { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 0.9rem; }
-      .attachments { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); margin-top: 12px; }
-      .attachments a { display: block; }
-      .attachments img { border-radius: 6px; height: 110px; object-fit: cover; width: 100%; }
-      .empty { color: var(--secondary-text-color); padding: 8px 0; }
+      ha-card { overflow: hidden; width: 100%; }
+      .card-header { align-items: center; display: flex; gap: 12px; justify-content: space-between; padding: 20px 20px 16px; }
+      h1 { font-size: 1.25rem; line-height: 1.3; margin: 0; }
+      .count { color: var(--secondary-text-color); font-size: 0.85rem; white-space: nowrap; }
+      .reports { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); padding: 0 16px 16px; }
+      .report { background: var(--ha-card-background, var(--card-background-color)); border: 1px solid var(--divider-color); border-inline-start: 3px solid var(--divider-color); border-radius: 10px; display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px; }
+      .report--reported { border-inline-start-color: var(--success-color, #4caf50); }
+      .report--in-progress { border-inline-start-color: var(--warning-color, #ff9800); }
+      .report--resolved, .report--closed { border-inline-start-color: var(--primary-color, #03a9f4); }
+      .report-header { align-items: flex-start; display: flex; gap: 12px; justify-content: space-between; }
+      .identity { min-width: 0; }
+      .report-id { color: var(--secondary-text-color); font-size: 0.75rem; letter-spacing: 0.02em; }
+      h2 { font-size: 1rem; line-height: 1.4; margin: 3px 0 0; overflow-wrap: anywhere; }
+      .status { background: var(--secondary-background-color); border-radius: 999px; color: var(--secondary-text-color); flex: 0 0 auto; font-size: 0.75rem; font-weight: 600; line-height: 1.2; padding: 6px 10px; white-space: nowrap; }
+      .status--reported { background: rgba(76, 175, 80, 0.14); color: var(--success-color, #4caf50); }
+      .status--in-progress { background: rgba(255, 152, 0, 0.15); color: var(--warning-color, #ff9800); }
+      .status--resolved, .status--closed { background: rgba(3, 169, 244, 0.14); color: var(--primary-color, #03a9f4); }
+      .address { align-items: flex-start; color: var(--primary-text-color); display: flex; font-size: 0.9rem; font-weight: 500; gap: 7px; line-height: 1.4; }
+      .address ha-icon { color: var(--secondary-text-color); flex: 0 0 auto; --mdc-icon-size: 17px; }
+      .description { color: var(--primary-text-color); font-size: 0.9rem; line-height: 1.55; margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .description--clamped { -webkit-box-orient: vertical; -webkit-line-clamp: 4; display: -webkit-box; overflow: hidden; }
+      .expand { align-self: flex-start; background: none; border: 0; color: var(--primary-color); cursor: pointer; font: inherit; font-size: 0.82rem; padding: 0; }
+      .expand:hover { text-decoration: underline; }
+      .meta { border-top: 1px solid var(--divider-color); display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 10px; }
+      .meta-item { align-items: center; color: var(--secondary-text-color); display: inline-flex; font-size: 0.8rem; gap: 5px; }
+      .meta-item ha-icon { --mdc-icon-size: 15px; }
+      .attachments { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(88px, 128px)); }
+      .attachments a { aspect-ratio: 4 / 3; border-radius: 8px; display: block; overflow: hidden; }
+      .attachments img { height: 100%; object-fit: cover; transition: transform 160ms ease; width: 100%; }
+      .attachments a:hover img { transform: scale(1.04); }
+      .empty { align-items: center; color: var(--secondary-text-color); display: flex; flex-direction: column; gap: 8px; grid-column: 1 / -1; padding: 36px 16px; text-align: center; }
+      .empty ha-icon { --mdc-icon-size: 30px; }
+      @media (max-width: 600px) {
+        .card-header { padding: 16px 16px 12px; }
+        .reports { padding: 0 12px 12px; }
+        .report { padding: 14px; }
+      }
     `;
 
     const card = document.createElement("ha-card");
+    const header = document.createElement("div");
+    header.className = "card-header";
     const title = document.createElement("h1");
     title.textContent = this.config.title;
-    card.append(title);
-
     const reports = this._getReports();
+    const visibleReports = reports.slice(0, this.config.max_reports);
+    const count = this._text(
+      "span",
+      "count",
+      reports.length > visibleReports.length
+        ? `Showing ${visibleReports.length} of ${reports.length}`
+        : `${reports.length} ${reports.length === 1 ? "report" : "reports"}`,
+    );
+    header.append(title, count);
+    card.append(header);
+
     const list = document.createElement("div");
     list.className = "reports";
     if (!reports.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "No Fixi reports found.";
+      const icon = document.createElement("ha-icon");
+      icon.setAttribute("icon", "mdi:clipboard-text-search-outline");
+      icon.setAttribute("aria-hidden", "true");
+      empty.append(icon, this._text("span", "", "No Fixi reports found."));
       list.append(empty);
     } else {
-      reports.slice(0, this.config.max_reports).forEach((report) => {
+      visibleReports.forEach((report) => {
         list.append(this._renderReport(report));
       });
     }
@@ -124,43 +165,83 @@ class FixiReportsCard extends HTMLElement {
 
   _renderReport(state) {
     const attributes = state.attributes || {};
+    const reportId = String(attributes.publicID || state.entity_id);
+    const statusSlug = this._statusSlug(state.state);
     const article = document.createElement("article");
-    article.className = "report";
+    article.className = `report report--${statusSlug}`;
 
     const heading = document.createElement("div");
-    heading.className = "heading";
+    heading.className = "report-header";
+    const identity = document.createElement("div");
+    identity.className = "identity";
+    identity.append(this._text("div", "report-id", `Report #${reportId}`));
     const name = document.createElement("h2");
-    name.textContent =
-      state.attributes?.friendly_name ||
-      `${attributes.publicID || state.entity_id} - ${attributes.categoryName || "Fixi report"}`;
+    name.textContent = attributes.categoryName || "Fixi report";
     const status = document.createElement("span");
-    status.className = "muted";
-    status.textContent = state.state;
-    heading.append(name, status);
+    status.className = `status status--${statusSlug}`;
+    status.textContent = this._statusLabel(state.state);
+    identity.append(name);
+    heading.append(identity, status);
     article.append(heading);
 
     const address = [attributes.address, attributes.addressDetails]
       .filter(Boolean)
       .join(" ");
     if (address) {
-      article.append(this._text("div", "address", address));
+      const addressElement = this._text("div", "address", address);
+      const locationIcon = document.createElement("ha-icon");
+      locationIcon.setAttribute("icon", "mdi:map-marker-outline");
+      locationIcon.setAttribute("aria-hidden", "true");
+      addressElement.prepend(locationIcon);
+      article.append(addressElement);
     }
     if (attributes.description) {
-      article.append(this._text("p", "description", attributes.description));
+      const description = this._text(
+        "p",
+        "description",
+        attributes.description,
+      );
+      article.append(description);
+      if (attributes.description.length > 240) {
+        description.classList.add("description--clamped");
+        const expand = document.createElement("button");
+        expand.className = "expand";
+        expand.type = "button";
+        expand.textContent = "Show more";
+        expand.addEventListener("click", () => {
+          const expanded = description.classList.toggle(
+            "description--clamped",
+          );
+          expand.textContent = expanded ? "Show more" : "Show less";
+        });
+        article.append(expand);
+      }
     }
 
     const meta = document.createElement("div");
     meta.className = "meta";
     if (attributes.created) {
-      meta.append(this._text("span", "", `Reported: ${attributes.created}`));
+      meta.append(
+        this._metaItem(
+          "mdi:clock-outline",
+          `Reported ${this._formatDate(attributes.created)}`,
+        ),
+      );
     }
     if (attributes.likeCount !== undefined) {
-      meta.append(this._text("span", "", `Likes: ${attributes.likeCount}`));
+      meta.append(
+        this._metaItem(
+          "mdi:heart-outline",
+          `${attributes.likeCount} likes`,
+        ),
+      );
     }
     if (attributes.hasComments) {
-      meta.append(this._text("span", "", "Comments available"));
+      meta.append(this._metaItem("mdi:comment-outline", "Comments"));
     }
-    article.append(meta);
+    if (meta.childElementCount) {
+      article.append(meta);
+    }
 
     if (this.config.show_attachments && Array.isArray(attributes.attachments)) {
       const attachments = document.createElement("div");
@@ -174,9 +255,10 @@ class FixiReportsCard extends HTMLElement {
         link.href = url;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
+        link.setAttribute("aria-label", `Open attachment for report ${reportId}`);
         const image = document.createElement("img");
         image.src = url;
-        image.alt = "Fixi report attachment";
+        image.alt = `Attachment for Fixi report ${reportId}`;
         image.loading = "lazy";
         link.append(image);
         attachments.append(link);
@@ -187,6 +269,43 @@ class FixiReportsCard extends HTMLElement {
     }
 
     return article;
+  }
+
+  _metaItem(iconName, label) {
+    const item = document.createElement("span");
+    item.className = "meta-item";
+    const icon = document.createElement("ha-icon");
+    icon.setAttribute("icon", iconName);
+    icon.setAttribute("aria-hidden", "true");
+    item.append(icon, this._text("span", "", label));
+    return item;
+  }
+
+  _formatDate(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      return String(value);
+    }
+    return new Intl.DateTimeFormat(this._hass.locale?.language, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(date);
+  }
+
+  _statusLabel(value) {
+    return String(value)
+      .replace(/([a-z])([A-Z])/g, "$1 $2")
+      .replace(/[_-]+/g, " ")
+      .trim()
+      .replace(/\b\w/g, (letter) => letter.toUpperCase());
+  }
+
+  _statusSlug(value) {
+    return String(value)
+      .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+      .replace(/[^a-zA-Z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .toLowerCase();
   }
 
   _text(tag, className, value) {
