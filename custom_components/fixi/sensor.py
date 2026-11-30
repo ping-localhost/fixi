@@ -1,215 +1,247 @@
+"""Fixi report sensors backed by the public Fixi website API."""
+
+import asyncio
 import logging
-import requests
-import homeassistant.helpers.config_validation as cv
 from datetime import timedelta
-from homeassistant.components.sensor import PLATFORM_SCHEMA
-from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, CONF_RADIUS, CONF_COUNT
-from homeassistant.helpers.entity import Entity
-from homeassistant.util import Throttle
+from typing import Any
+
+import requests
 import voluptuous as vol
-import json
+from aiohttp import ClientError, ClientTimeout
+from homeassistant.components.sensor import PLATFORM_SCHEMA, SensorEntity
+from homeassistant.const import CONF_COUNT, CONF_LATITUDE, CONF_LONGITUDE, CONF_RADIUS
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import (
+    CoordinatorEntity,
+    DataUpdateCoordinator,
+    UpdateFailed,
+)
+from .api import API_BASE_URL, FixiApiError, decode_json_payload, get_headers
 
 _LOGGER = logging.getLogger(__name__)
 
-DOMAIN = 'fixi'
-
+DOMAIN = "fixi"
 MIN_TIME_BETWEEN_UPDATES = timedelta(minutes=30)
+REQUEST_TIMEOUT = ClientTimeout(total=15)
+DETAIL_CONCURRENCY = 4
 
-PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({
-    vol.Required(CONF_LATITUDE): cv.string,
-    vol.Required(CONF_LONGITUDE): cv.string,
-    vol.Optional(CONF_RADIUS, default=1000): cv.string,
-    vol.Optional(CONF_COUNT, default=50): cv.string,
-})
-
-
-def setup_platform(hass, config, add_entities, discovery_info=None):
-    """Set up the Fixi sensor platform."""
-    latitude = config[CONF_LATITUDE]
-    longitude = config[CONF_LONGITUDE]
-    radius = config[CONF_RADIUS]
-    count = config[CONF_COUNT]
-
-    fetcher = FixiDataFetcher(latitude, longitude, radius, count)
-    fetcher.update()
-
-    current_sensors = {sensor.unique_id: sensor for sensor in hass.data.get(DOMAIN, {}).get('sensors', [])}
-
-    new_sensors = []
-    for issue in fetcher.issues:
-        issue_id = f"{DOMAIN}_{issue.get('publicID')}"
-        if issue_id not in current_sensors:
-            new_sensor = FixiSensor(issue)
-            new_sensors.append(new_sensor)
-            current_sensors[issue_id] = new_sensor
-
-    to_remove = [
-        sensor for sensor in current_sensors.values()
-        if sensor.public_id not in [issue.get('publicID') for issue in fetcher.issues]
-    ]
-    for sensor in to_remove:
-        _LOGGER.debug(f"Removing sensor: {sensor.unique_id}")
-        hass.data[DOMAIN]['sensors'].remove(sensor)
-
-    add_entities(new_sensors, True)
-
-    hass.data[DOMAIN] = {
-        'sensors': list(current_sensors.values())
+PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
+    {
+        vol.Required(CONF_LATITUDE): vol.All(
+            vol.Coerce(float), vol.Range(min=-90, max=90)
+        ),
+        vol.Required(CONF_LONGITUDE): vol.All(
+            vol.Coerce(float), vol.Range(min=-180, max=180)
+        ),
+        vol.Optional(CONF_RADIUS, default=1000): vol.All(
+            vol.Coerce(float), vol.Range(min=0)
+        ),
+        vol.Optional(CONF_COUNT, default=50): vol.All(
+            cv.positive_int, vol.Range(min=1)
+        ),
     }
+)
 
 
-class FixiDataFetcher:
-    """Class to fetch data from Fixi API."""
+async def async_setup_platform(
+    hass: HomeAssistant,
+    config: dict[str, Any],
+    async_add_entities: AddEntitiesCallback,
+    discovery_info: dict[str, Any] | None = None,
+) -> None:
+    """Set up Fixi report sensors from YAML configuration."""
+    coordinator = FixiDataUpdateCoordinator(
+        hass,
+        config[CONF_LATITUDE],
+        config[CONF_LONGITUDE],
+        config[CONF_RADIUS],
+        config[CONF_COUNT],
+    )
+    known_ids: set[str] = set()
 
-    def __init__(self, latitude, longitude, radius, count):
+    def add_new_entities() -> None:
+        new_entities = [
+            FixiSensor(coordinator, issue_id)
+            for issue_id in coordinator.data or {}
+            if issue_id not in known_ids
+        ]
+        if new_entities:
+            known_ids.update(entity.issue_id for entity in new_entities)
+            async_add_entities(new_entities)
+
+    coordinator.async_add_listener(add_new_entities)
+    await coordinator.async_refresh()
+    add_new_entities()
+
+
+class FixiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
+    """Fetch nearby reports and their details on a shared update schedule."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        latitude: float,
+        longitude: float,
+        radius: float,
+        count: int,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=DOMAIN,
+            update_interval=MIN_TIME_BETWEEN_UPDATES,
+        )
         self._latitude = latitude
         self._longitude = longitude
         self._radius = radius
         self._count = count
-        self.issues = []
+        self._session = async_get_clientsession(hass)
 
-    @Throttle(MIN_TIME_BETWEEN_UPDATES)
-    def update(self):
-        """Fetch the latest data from Fixi API."""
-        url = (
-            f"https://www.fixi.nl/api/issues/nearbylite?latitude={self._latitude}"
-            f"&longitude={self._longitude}&radius={self._radius}"
-            f"&sortOrder=newestFirst&page=1&count={self._count}&doNotIntercept=true"
+    async def _async_update_data(self) -> dict[str, dict[str, Any]]:
+        """Fetch the current nearby reports and their details."""
+        try:
+            headers = await self.hass.async_add_executor_job(get_headers)
+            if not headers.get("authorization", "").startswith("Bearer "):
+                raise FixiApiError("Fixi did not provide an access token")
+
+            payload = await self._request_json(
+                f"{API_BASE_URL}/publicissues/nearby",
+                headers,
+                params={
+                    "latitude": self._latitude,
+                    "longitude": self._longitude,
+                    "radius": self._radius,
+                    "sortOrder": "closestFirst",
+                    "page": 1,
+                    "count": self._count,
+                    "doNotIntercept": "true",
+                },
+            )
+            reports = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(reports, list):
+                raise FixiApiError("Fixi nearby response did not contain a results list")
+
+            semaphore = asyncio.Semaphore(DETAIL_CONCURRENCY)
+
+            async def fetch_report(report: Any) -> tuple[str, dict[str, Any]] | None:
+                if not isinstance(report, dict) or report.get("publicID") is None:
+                    _LOGGER.warning("Skipping a Fixi report without a public ID")
+                    return None
+
+                issue_id = str(report["publicID"])
+                async with semaphore:
+                    try:
+                        detail = await self._request_json(
+                            f"{API_BASE_URL}/issues/lite/{issue_id}", headers
+                        )
+                    except (FixiApiError, ClientError, asyncio.TimeoutError) as err:
+                        _LOGGER.warning(
+                            "Could not fetch details for Fixi report %s: %s",
+                            issue_id,
+                            err,
+                        )
+                        detail = {}
+
+                return issue_id, {**report, **detail}
+
+            fetched = await asyncio.gather(
+                *(fetch_report(report) for report in reports)
+            )
+            return {
+                issue_id: issue
+                for result in fetched
+                if result is not None
+                for issue_id, issue in (result,)
+            }
+        except (
+            FixiApiError,
+            ClientError,
+            asyncio.TimeoutError,
+            requests.RequestException,
+            ValueError,
+        ) as err:
+            raise UpdateFailed(f"Unable to update Fixi reports: {err}") from err
+
+    async def _request_json(
+        self,
+        url: str,
+        headers: dict[str, str],
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Request and normalize a Fixi JSON response."""
+        async with self._session.get(
+            url, headers=headers, params=params, timeout=REQUEST_TIMEOUT
+        ) as response:
+            if response.status != 200:
+                raise FixiApiError(f"Fixi API returned HTTP {response.status}")
+            payload = decode_json_payload(await response.json(content_type=None))
+        if not isinstance(payload, dict):
+            raise FixiApiError("Fixi API response was not a JSON object")
+        return payload
+
+
+class FixiSensor(CoordinatorEntity[FixiDataUpdateCoordinator], SensorEntity):
+    """A single Fixi report."""
+
+    _attr_has_entity_name = False
+
+    def __init__(
+        self, coordinator: FixiDataUpdateCoordinator, issue_id: str
+    ) -> None:
+        super().__init__(coordinator)
+        self.issue_id = issue_id
+        self._attr_unique_id = f"{DOMAIN}_{issue_id}"
+
+    @property
+    def _issue(self) -> dict[str, Any]:
+        return self.coordinator.data.get(self.issue_id, {})
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.issue_id in self.coordinator.data
+
+    @property
+    def name(self) -> str:
+        return (
+            f"{self.issue_id} - "
+            f"{self._issue.get('categoryName') or 'unknown'}"
         )
 
-        response = requests.get(url=url, headers=get_headers())
-        if response.status_code == 200:
-            try:
-                data = json.loads(response.json())  # Double parse JSON, as Fixi requires it
-                _LOGGER.debug("Latest issues fetched successfully")
-                self.issues = data.get('results', [])
-            except ValueError as e:
-                _LOGGER.error("Error parsing JSON response: %s", e)
+    @property
+    def native_value(self) -> str:
+        return str(self._issue.get("status") or "unknown")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        issue = self._issue
+        attachments = issue.get("attachments") or []
+        if isinstance(attachments, list):
+            attachments = [
+                attachment.get("uri")
+                if isinstance(attachment, dict)
+                else attachment
+                for attachment in attachments
+            ]
+            attachments = [uri for uri in attachments if isinstance(uri, str)]
         else:
-            _LOGGER.error("Error fetching data from Fixi API (%s): %s", response.status_code, response.text)
+            attachments = []
 
-
-class FixiSensor(Entity):
-    """Representation of a Fixi sensor."""
-
-    def __init__(self, issue):
-        """Initialize the sensor."""
-        self._issue = issue
-        self._public_id = issue.get('publicID')
-        self._attributes = self._initialize_attributes(issue)
-
-    @Throttle(MIN_TIME_BETWEEN_UPDATES)
-    def update(self):
-        """Fetch new state data for the sensor."""
-        url = f"https://www.fixi.nl/api/issues/lite/{self._public_id}"
-        response = requests.get(url, headers=get_headers())
-
-        if response.status_code == 200:
-            try:
-                data = json.loads(response.json())  # Double parse JSON, as Fixi requires it
-                _LOGGER.debug("Issue data fetched successfully")
-                self._attributes = self._initialize_attributes(data)
-                self._attributes.update({
-                    'modified': data.get('modified', ''),
-                    'attachments': [attachment['uri'] for attachment in data.get('attachments', [])]
-                })
-            except ValueError as e:
-                _LOGGER.error("Error parsing JSON response: %s", e)
-        else:
-            _LOGGER.error("Error fetching data from Fixi API for sensor (%s): %s", response.status_code, response.text)
-
-    def _initialize_attributes(self, issue_data):
-        """Initialize sensor attributes."""
         return {
-            'address': issue_data.get('address', ''),
-            'addressDetails': issue_data.get('addressDetails', ''),
-            'description': issue_data.get('description', ''),
-            'created': issue_data.get('created', ''),
-            'closed': issue_data.get('closed', ''),
-            'fetchDateTime': issue_data.get('fetchDateTime', ''),
-            'location': issue_data.get('location', {}),
-            'likeCount': issue_data.get('likeCount', 0),
-            'hasComments': issue_data.get('hasComments', False),
-            'visibility': issue_data.get('visibility', ''),
+            "publicID": self.issue_id,
+            "categoryName": issue.get("categoryName", ""),
+            "address": issue.get("address", ""),
+            "addressDetails": issue.get("addressDetails", ""),
+            "description": issue.get("description", ""),
+            "created": issue.get("created", ""),
+            "modified": issue.get("modified", ""),
+            "closed": issue.get("closed", ""),
+            "fetchDateTime": issue.get("fetchDateTime", ""),
+            "location": issue.get("location", {}),
+            "likeCount": issue.get("likeCount", 0),
+            "hasComments": issue.get("hasComments", False),
+            "visibility": issue.get("visibility", ""),
+            "attachments": attachments,
         }
-
-    @property
-    def name(self):
-        """Return the name of the sensor."""
-        return f"{self._public_id} - {self._issue.get('categoryName', 'unknown')}"
-
-    @property
-    def state(self):
-        """Return the state of the sensor."""
-        return self._issue.get('status', 'unknown')
-
-    @property
-    def unique_id(self) -> str:
-        """Return the unique ID of the sensor."""
-        return f"{DOMAIN}_{self._public_id}"
-
-    @property
-    def extra_state_attributes(self):
-        """Return the state attributes."""
-        return self._attributes
-
-    @property
-    def public_id(self):
-        """Return the public id."""
-        return self._public_id
-
-
-def get_forgery_token():
-    """Retrieve the anti-forgery token."""
-    response = requests.get("https://www.fixi.nl/api/utility/antiForgeryToken", headers={
-        "accept": "application/json, text/plain, */*",
-        "accept-language": "nl,en-US;q=0.9,en;q=0.8,de;q=0.7,und;q=0.6,fr;q=0.5",
-        "cache-control": "no-cache",
-        "referrer": "https://www.fixi.nl/",
-    })
-
-    if response.status_code == 200:
-        try:
-            data = response.json()
-            _LOGGER.debug("'antiForgeryToken' data fetched successfully")
-            return data
-        except ValueError as e:
-            _LOGGER.error("Error parsing JSON response: %s", e)
-    else:
-        _LOGGER.error("Error fetching anti-forgery token (%s): %s", response.status_code, response.text)
-
-
-def get_access_token():
-    """Retrieve the access token for authentication."""
-    url = "https://www.fixi.nl/api/auth/getGrantTokens"
-    headers = {
-        "accept": "application/json, text/plain, */*",
-        "accept-language": "nl,en-US;q=0.9,en;q=0.8,de;q=0.7,und;q=0.6,fr;q=0.5",
-        "antiforgerytoken": get_forgery_token(),
-        "content-type": "application/json;charset=UTF-8",
-        "referrer": "https://www.fixi.nl/",
-    }
-    payload = "{\"SerializedObject\":\"grant_type=client_credentials&client_id=d%2BB1TdgkOEuirFhOYhw4guf0lPeQuT72tuKTIkkyJvI%3D&client_secret=c0DglPf3fBPDe%2FJRD2KLhPuO%2BnlRsPdjsTSD03U%2FhWg%3D\"}"
-
-    response = requests.post(url=url, headers=headers, data=payload)
-    if response.status_code == 200:
-        try:
-            data = json.loads(response.json())  # Double parse JSON, as Fixi requires it
-            _LOGGER.debug("'getGrantTokens' data fetched successfully")
-            return data.get('access_token', '')
-        except ValueError as e:
-            _LOGGER.error("Error parsing JSON response: %s", e)
-    else:
-        _LOGGER.error("Error fetching access token (%s): %s", response.status_code, response.text)
-
-
-def get_headers():
-    """Generate headers with authorization and anti-forgery token."""
-    return {
-        "accept": "application/json, text/plain, */*",
-        "accept-language": "nl,en-US;q=0.9,en;q=0.8,de;q=0.7,und;q=0.6,fr;q=0.5",
-        "antiforgerytoken": get_forgery_token(),
-        "authorization": f"Bearer {get_access_token()}",
-        "content-type": "application/json;charset=UTF-8",
-        "referrer": "https://www.fixi.nl/",
-    }
