@@ -54,10 +54,11 @@ class FixiReportsCard extends HTMLElement {
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
     }
-    this.shadowRoot.replaceChildren();
 
-    const style = document.createElement("style");
-    style.textContent = `
+    let style = this.shadowRoot.querySelector("style");
+    if (!style) {
+      style = document.createElement("style");
+      style.textContent = `
       :host { display: block; }
       ha-card { overflow: hidden; width: 100%; }
       .card-header { align-items: center; display: flex; gap: 12px; justify-content: space-between; padding: 20px 20px 16px; }
@@ -104,6 +105,16 @@ class FixiReportsCard extends HTMLElement {
         .report { padding: 14px; }
       }
     `;
+      this.shadowRoot.append(style);
+    }
+
+    let content = this.shadowRoot.querySelector(".card-content");
+    if (!content) {
+      content = document.createElement("div");
+      content.className = "card-content";
+      this.shadowRoot.append(content);
+    }
+    content.replaceChildren();
 
     const card = document.createElement("ha-card");
     const header = document.createElement("div");
@@ -121,10 +132,20 @@ class FixiReportsCard extends HTMLElement {
     );
     const headerMeta = this._text("div", "header-meta", "");
     headerMeta.append(count);
-    const lastUpdated = this._getLastUpdated(reports);
-    if (lastUpdated) {
+    const lastRefresh = this._getLastUpdated(reports);
+    if (lastRefresh) {
       headerMeta.append(
-        this._text("span", "updated", `Updated ${this._formatDate(lastUpdated)}`),
+        this._text("span", "updated", `Last refresh ${this._formatDate(lastRefresh)}`),
+      );
+    }
+    const lastReportChange = this._getLastReportChange(reports);
+    if (lastReportChange) {
+      headerMeta.append(
+        this._text(
+          "span",
+          "updated",
+          `Last report change ${this._formatDate(lastReportChange)}`,
+        ),
       );
     }
     header.append(title, headerMeta);
@@ -147,7 +168,7 @@ class FixiReportsCard extends HTMLElement {
     }
 
     card.append(list);
-    this.shadowRoot.append(style, card);
+    content.append(card);
   }
 
   _getReports() {
@@ -189,6 +210,17 @@ class FixiReportsCard extends HTMLElement {
         ?.fixiLastUpdated;
     const timestamp = Date.parse(value || "");
     return Number.isNaN(timestamp) ? null : new Date(timestamp).toISOString();
+  }
+
+  _getLastReportChange(reports) {
+    let latest = null;
+    reports.forEach((state) => {
+      const timestamp = Date.parse(state.last_updated || "");
+      if (!Number.isNaN(timestamp) && (latest === null || timestamp > latest)) {
+        latest = timestamp;
+      }
+    });
+    return latest === null ? null : new Date(latest).toISOString();
   }
 
   _renderReport(state) {

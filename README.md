@@ -92,8 +92,11 @@ button, by clicking outside, or with **Escape**.
 Each nearby report has a sensor whose state is its Fixi status. Attributes
 include its public ID, category, address, description, creation/modification
 times, likes, comment availability, and attachments. A separate **Fixi Last
-Updated** timestamp sensor tracks the last successful refresh and is used by
-the card header.
+Updated** timestamp sensor tracks the last successful refresh. The card header
+shows both the latest successful refresh and the latest report entity change.
+The report-change time advances only when a report entity's state or attributes
+change; a successful poll with identical report data only advances the refresh
+time.
 
 If a report disappears from the latest successful nearby-report response, its
 sensor is removed. Individual detail requests are best-effort: if one fails,
