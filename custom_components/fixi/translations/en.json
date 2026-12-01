@@ -6,18 +6,20 @@
     "step": {
       "user": {
         "title": "Set up Fixi",
-        "description": "Choose the location and report limits. The location defaults to your Home Assistant home location.",
+        "description": "Choose the location, report limits, and update interval. The location defaults to your Home Assistant home location.",
         "data": {
           "latitude": "Latitude",
           "longitude": "Longitude",
           "radius": "Search radius (meters)",
-          "count": "Maximum reports"
+          "count": "Maximum reports",
+          "update_interval": "Update interval (minutes)"
         },
         "data_description": {
           "latitude": "Latitude of the location to search around.",
           "longitude": "Longitude of the location to search around.",
           "radius": "Maximum distance from the location, in meters.",
-          "count": "Maximum number of nearby reports to fetch."
+          "count": "Maximum number of nearby reports to fetch.",
+          "update_interval": "How often to fetch Fixi reports. Choose between 5 minutes and 24 hours."
         }
       }
     },
@@ -30,13 +32,15 @@
             "latitude": "Latitude",
             "longitude": "Longitude",
             "radius": "Search radius (meters)",
-            "count": "Maximum reports"
+            "count": "Maximum reports",
+            "update_interval": "Update interval (minutes)"
           },
           "data_description": {
             "latitude": "Latitude of the location to search around.",
             "longitude": "Longitude of the location to search around.",
             "radius": "Maximum distance from the location, in meters.",
-            "count": "Maximum number of nearby reports to fetch."
+            "count": "Maximum number of nearby reports to fetch.",
+            "update_interval": "How often to fetch Fixi reports. Choose between 5 minutes and 24 hours."
           }
         }
       }

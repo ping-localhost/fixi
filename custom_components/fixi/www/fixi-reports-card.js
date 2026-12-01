@@ -62,7 +62,9 @@ class FixiReportsCard extends HTMLElement {
       ha-card { overflow: hidden; width: 100%; }
       .card-header { align-items: center; display: flex; gap: 12px; justify-content: space-between; padding: 20px 20px 16px; }
       h1 { font-size: 1.25rem; line-height: 1.3; margin: 0; }
+      .header-meta { align-items: flex-end; display: flex; flex-direction: column; gap: 3px; }
       .count { color: var(--secondary-text-color); font-size: 0.85rem; white-space: nowrap; }
+      .updated { color: var(--secondary-text-color); font-size: 0.75rem; white-space: nowrap; }
       .reports { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); padding: 0 16px 16px; }
       .report { background: var(--ha-card-background, var(--card-background-color)); border: 1px solid var(--divider-color); border-inline-start: 3px solid var(--divider-color); border-radius: 10px; display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px; }
       .report--reported { border-inline-start-color: var(--success-color, #4caf50); }
@@ -89,6 +91,10 @@ class FixiReportsCard extends HTMLElement {
       .attachments a { aspect-ratio: 4 / 3; border-radius: 8px; display: block; overflow: hidden; }
       .attachments img { height: 100%; object-fit: cover; transition: transform 160ms ease; width: 100%; }
       .attachments a:hover img { transform: scale(1.04); }
+      .attachment-dialog { background: var(--ha-card-background, var(--card-background-color)); border: 0; border-radius: 12px; color: var(--primary-text-color); max-height: 90vh; max-width: min(94vw, 1200px); overflow: auto; padding: 12px; }
+      .attachment-dialog::backdrop { background: rgba(0, 0, 0, 0.78); }
+      .attachment-dialog img { display: block; max-height: calc(90vh - 56px); max-width: 100%; object-fit: contain; }
+      .attachment-dialog button { background: none; border: 0; color: inherit; cursor: pointer; display: block; font: inherit; margin: 0 0 8px auto; padding: 4px 8px; }
       .empty { align-items: center; color: var(--secondary-text-color); display: flex; flex-direction: column; gap: 8px; grid-column: 1 / -1; padding: 36px 16px; text-align: center; }
       .empty ha-icon { --mdc-icon-size: 30px; }
       @media (max-width: 600px) {
@@ -112,7 +118,15 @@ class FixiReportsCard extends HTMLElement {
         ? `Showing ${visibleReports.length} of ${reports.length}`
         : `${reports.length} ${reports.length === 1 ? "report" : "reports"}`,
     );
-    header.append(title, count);
+    const headerMeta = this._text("div", "header-meta", "");
+    headerMeta.append(count);
+    const lastUpdated = this._getLastUpdated(reports);
+    if (lastUpdated) {
+      headerMeta.append(
+        this._text("span", "updated", `Updated ${this._formatDate(lastUpdated)}`),
+      );
+    }
+    header.append(title, headerMeta);
     card.append(header);
 
     const list = document.createElement("div");
@@ -143,6 +157,7 @@ class FixiReportsCard extends HTMLElement {
       : null;
 
     return Object.values(states)
+      .filter((state) => !state.attributes?.fixiLastUpdatedSensor)
       .filter((state) => {
         if (allowedEntities) {
           return allowedEntities.has(state.entity_id);
@@ -161,6 +176,18 @@ class FixiReportsCard extends HTMLElement {
         const rightCreated = Date.parse(right.attributes?.created || "") || 0;
         return rightCreated - leftCreated;
       });
+  }
+
+  _getLastUpdated(reports) {
+    const updateSensor = Object.values(this._hass.states || {}).find(
+      (state) => state.attributes?.fixiLastUpdatedSensor,
+    );
+    const value =
+      updateSensor?.state ||
+      reports.find((state) => state.attributes?.fixiLastUpdated)?.attributes
+        ?.fixiLastUpdated;
+    const timestamp = Date.parse(value || "");
+    return Number.isNaN(timestamp) ? null : new Date(timestamp).toISOString();
   }
 
   _renderReport(state) {
@@ -253,13 +280,15 @@ class FixiReportsCard extends HTMLElement {
         }
         const link = document.createElement("a");
         link.href = url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
         link.setAttribute("aria-label", `Open attachment for report ${reportId}`);
         const image = document.createElement("img");
         image.src = url;
         image.alt = `Attachment for Fixi report ${reportId}`;
         image.loading = "lazy";
+        link.addEventListener("click", (event) => {
+          event.preventDefault();
+          this._showAttachment(url, image.alt);
+        });
         link.append(image);
         attachments.append(link);
       });
@@ -269,6 +298,27 @@ class FixiReportsCard extends HTMLElement {
     }
 
     return article;
+  }
+
+  _showAttachment(url, alt) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "attachment-dialog";
+    dialog.setAttribute("aria-label", alt);
+    const close = this._text("button", "", "Close");
+    close.type = "button";
+    close.addEventListener("click", () => dialog.close());
+    const image = document.createElement("img");
+    image.src = url;
+    image.alt = alt;
+    dialog.append(close, image);
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) {
+        dialog.close();
+      }
+    });
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    this.shadowRoot.append(dialog);
+    dialog.showModal();
   }
 
   _metaItem(iconName, label) {
@@ -412,3 +462,12 @@ window.customCards.push({
   description: "Displays nearby Fixi reports, their status, and attachments.",
   documentationURL: "https://github.com/ping-localhost/fixi",
 });
+
+if (!window.__fixiReportsBadgeLoaded) {
+  window.__fixiReportsBadgeLoaded = true;
+  console.log(
+    "%c FIXI %c REPORTS ",
+    "background:#111827;color:#ffffff;border-radius:6px 0 0 6px;padding:6px 9px;font-weight:800;letter-spacing:0.08em;",
+    "background:#2563eb;color:#ffffff;border-radius:0 6px 6px 0;padding:6px 9px;font-weight:800;",
+  );
+}

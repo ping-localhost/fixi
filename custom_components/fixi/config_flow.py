@@ -8,7 +8,13 @@ from homeassistant.const import CONF_COUNT, CONF_LATITUDE, CONF_LONGITUDE, CONF_
 from homeassistant.core import callback
 from homeassistant.helpers import config_validation as cv
 
-from .const import DOMAIN
+from .const import (
+    CONF_UPDATE_INTERVAL,
+    DEFAULT_UPDATE_INTERVAL,
+    DOMAIN,
+    MAX_UPDATE_INTERVAL,
+    MIN_UPDATE_INTERVAL,
+)
 
 
 def _config_schema() -> vol.Schema:
@@ -27,7 +33,11 @@ def _config_schema() -> vol.Schema:
                 vol.Coerce(float),
                 vol.Range(min=0),
             ),
-            vol.Required(CONF_COUNT): cv.positive_int,
+            vol.Required(CONF_COUNT): vol.All(cv.positive_int, vol.Range(min=1)),
+            vol.Required(CONF_UPDATE_INTERVAL): vol.All(
+                cv.positive_int,
+                vol.Range(min=MIN_UPDATE_INTERVAL, max=MAX_UPDATE_INTERVAL),
+            ),
         }
     )
 
@@ -61,6 +71,7 @@ class FixiConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_LONGITUDE: self.hass.config.longitude,
                 CONF_RADIUS: 1000,
                 CONF_COUNT: 50,
+                CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
             },
         )
         return self.async_show_form(step_id="user", data_schema=schema)
@@ -80,6 +91,10 @@ class FixiOptionsFlow(config_entries.OptionsFlowWithReload):
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
                 _config_schema(),
-                {**self.config_entry.data, **self.config_entry.options},
+                {
+                    CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
+                    **self.config_entry.data,
+                    **self.config_entry.options,
+                },
             ),
         )

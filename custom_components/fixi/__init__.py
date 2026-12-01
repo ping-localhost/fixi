@@ -8,6 +8,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
+from .const import DOMAIN
+
 CARD_URL = "/fixi/fixi-reports-card.js"
 PLATFORMS = [Platform.SENSOR]
 
@@ -29,4 +31,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload Fixi config entry platforms."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+
+    coordinator_data = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    if coordinator_data is not None:
+        coordinator, remove_listener = coordinator_data
+        remove_listener()
+        await coordinator.async_shutdown()
+    return True

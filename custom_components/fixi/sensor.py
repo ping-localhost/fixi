@@ -2,15 +2,15 @@
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import requests
 from aiohttp import ClientError, ClientTimeout
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_COUNT, CONF_LATITUDE, CONF_LONGITUDE, CONF_RADIUS
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
@@ -18,12 +18,12 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
+
 from .api import API_BASE_URL, FixiApiError, decode_json_payload, get_headers
-from .const import DOMAIN
+from .const import CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-MIN_TIME_BETWEEN_UPDATES = timedelta(minutes=30)
 REQUEST_TIMEOUT = ClientTimeout(total=15)
 DETAIL_CONCURRENCY = 4
 
@@ -34,29 +34,60 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Fixi report sensors from a config entry."""
-    config = {**config_entry.data, **config_entry.options}
+    config = {
+        CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
+        **config_entry.data,
+        **config_entry.options,
+    }
     coordinator = FixiDataUpdateCoordinator(
         hass,
         config[CONF_LATITUDE],
         config[CONF_LONGITUDE],
         config[CONF_RADIUS],
         config[CONF_COUNT],
+        config[CONF_UPDATE_INTERVAL],
     )
-    known_ids: set[str] = set()
+    entities: dict[str, FixiSensor] = {}
 
     def add_new_entities() -> None:
+        reports = coordinator.data or {}
+        for issue_id in entities.keys() - reports.keys():
+            entity = entities.pop(issue_id)
+            hass.async_create_task(entity.async_remove(force_remove=True))
+
         new_entities = [
             FixiSensor(coordinator, issue_id)
-            for issue_id in coordinator.data or {}
-            if issue_id not in known_ids
+            for issue_id in reports
+            if issue_id not in entities
         ]
         if new_entities:
-            known_ids.update(entity.issue_id for entity in new_entities)
+            entities.update(
+                (entity.issue_id, entity) for entity in new_entities
+            )
             async_add_entities(new_entities)
 
-    coordinator.async_add_listener(add_new_entities)
-    await coordinator.async_refresh()
+    await coordinator.async_config_entry_first_refresh()
+    registry = er.async_get(hass)
+    live_unique_ids = {
+        f"{DOMAIN}_{issue_id}" for issue_id in coordinator.data or {}
+    }
+    live_unique_ids.add(f"{DOMAIN}_last_updated")
+    for registry_entry in er.async_entries_for_config_entry(
+        registry, config_entry.entry_id
+    ):
+        if (
+            registry_entry.platform == DOMAIN
+            and registry_entry.unique_id not in live_unique_ids
+        ):
+            registry.async_remove(registry_entry.entity_id)
+
+    async_add_entities([FixiLastUpdatedSensor(coordinator)])
     add_new_entities()
+    remove_listener = coordinator.async_add_listener(add_new_entities)
+    hass.data.setdefault(DOMAIN, {})[config_entry.entry_id] = (
+        coordinator,
+        remove_listener,
+    )
 
 
 class FixiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
@@ -69,23 +100,30 @@ class FixiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]
         longitude: float,
         radius: float,
         count: int,
+        update_interval: int,
     ) -> None:
         super().__init__(
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=MIN_TIME_BETWEEN_UPDATES,
+            update_interval=timedelta(minutes=update_interval),
         )
         self._latitude = latitude
         self._longitude = longitude
         self._radius = radius
         self._count = count
         self._session = async_get_clientsession(hass)
+        self._last_updated: datetime | None = None
+
+    @property
+    def last_updated(self) -> datetime | None:
+        """Return the timestamp of the latest successful data update."""
+        return self._last_updated
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         """Fetch the current nearby reports and their details."""
         try:
-            headers = await self.hass.async_add_executor_job(get_headers)
+            headers = await get_headers(self._session)
             if not headers.get("authorization", "").startswith("Bearer "):
                 raise FixiApiError("Fixi did not provide an access token")
 
@@ -119,7 +157,12 @@ class FixiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]
                         detail = await self._request_json(
                             f"{API_BASE_URL}/issues/lite/{issue_id}", headers
                         )
-                    except (FixiApiError, ClientError, asyncio.TimeoutError) as err:
+                    except (
+                        FixiApiError,
+                        ClientError,
+                        asyncio.TimeoutError,
+                        ValueError,
+                    ) as err:
                         _LOGGER.warning(
                             "Could not fetch details for Fixi report %s: %s",
                             issue_id,
@@ -132,17 +175,18 @@ class FixiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]
             fetched = await asyncio.gather(
                 *(fetch_report(report) for report in reports)
             )
-            return {
+            data = {
                 issue_id: issue
                 for result in fetched
                 if result is not None
                 for issue_id, issue in (result,)
             }
+            self._last_updated = datetime.now(timezone.utc)
+            return data
         except (
             FixiApiError,
             ClientError,
             asyncio.TimeoutError,
-            requests.RequestException,
             ValueError,
         ) as err:
             raise UpdateFailed(f"Unable to update Fixi reports: {err}") from err
@@ -163,6 +207,35 @@ class FixiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]
         if not isinstance(payload, dict):
             raise FixiApiError("Fixi API response was not a JSON object")
         return payload
+
+
+class FixiLastUpdatedSensor(
+    CoordinatorEntity[FixiDataUpdateCoordinator], SensorEntity
+):
+    """Expose the coordinator's last successful refresh time."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_has_entity_name = False
+    _attr_name = "Fixi Last Updated"
+
+    def __init__(self, coordinator: FixiDataUpdateCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{DOMAIN}_last_updated"
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return the last successful refresh time."""
+        return self.coordinator.last_updated
+
+    @property
+    def available(self) -> bool:
+        """Keep the last successful timestamp available during refresh failures."""
+        return self.coordinator.last_updated is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, bool]:
+        """Mark this entity for the Fixi dashboard card."""
+        return {"fixiLastUpdatedSensor": True}
 
 
 class FixiSensor(CoordinatorEntity[FixiDataUpdateCoordinator], SensorEntity):
