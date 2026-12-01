@@ -88,9 +88,10 @@ class FixiReportsCard extends HTMLElement {
       .meta-item { align-items: center; color: var(--secondary-text-color); display: inline-flex; font-size: 0.8rem; gap: 5px; }
       .meta-item ha-icon { --mdc-icon-size: 15px; }
       .attachments { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(88px, 128px)); }
-      .attachments a { aspect-ratio: 4 / 3; border-radius: 8px; display: block; overflow: hidden; }
+      .attachments button { appearance: none; aspect-ratio: 4 / 3; background: none; border: 0; border-radius: 8px; cursor: zoom-in; display: block; overflow: hidden; padding: 0; }
+      .attachments button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
       .attachments img { height: 100%; object-fit: cover; transition: transform 160ms ease; width: 100%; }
-      .attachments a:hover img { transform: scale(1.04); }
+      .attachments button:hover img { transform: scale(1.04); }
       .attachment-dialog { background: var(--ha-card-background, var(--card-background-color)); border: 0; border-radius: 12px; color: var(--primary-text-color); max-height: 90vh; max-width: min(94vw, 1200px); overflow: auto; padding: 12px; }
       .attachment-dialog::backdrop { background: rgba(0, 0, 0, 0.78); }
       .attachment-dialog img { display: block; max-height: calc(90vh - 56px); max-width: 100%; object-fit: contain; }
@@ -278,19 +279,18 @@ class FixiReportsCard extends HTMLElement {
         if (!url) {
           return;
         }
-        const link = document.createElement("a");
-        link.href = url;
-        link.setAttribute("aria-label", `Open attachment for report ${reportId}`);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("aria-label", `Open attachment for report ${reportId}`);
         const image = document.createElement("img");
         image.src = url;
         image.alt = `Attachment for Fixi report ${reportId}`;
         image.loading = "lazy";
-        link.addEventListener("click", (event) => {
-          event.preventDefault();
+        button.addEventListener("click", () => {
           this._showAttachment(url, image.alt);
         });
-        link.append(image);
-        attachments.append(link);
+        button.append(image);
+        attachments.append(button);
       });
       if (attachments.childElementCount) {
         article.append(attachments);
