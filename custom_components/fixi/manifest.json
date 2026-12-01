@@ -1,12 +1,14 @@
 {
     "domain": "fixi",
     "name": "Fixi Integration",
-    "version": "1.2.1",
-    "documentation": "https://github.com/ping-localhost/fixi",
-    "issue_tracker": "https://github.com/ping-localhost/fixi/issues",
-    "dependencies": ["http"],
-    "iot_class": "cloud_polling",
-    "config_flow": true,
+    "categories": ["local_services"],
     "codeowners": ["@ping-localhost"],
-    "loggers": ["custom_components.fixi"]
+    "config_flow": true,
+    "dependencies": ["http"],
+    "documentation": "https://github.com/ping-localhost/fixi",
+    "integration_type": "service",
+    "issue_tracker": "https://github.com/ping-localhost/fixi/issues",
+    "iot_class": "cloud_polling",
+    "loggers": ["custom_components.fixi"],
+    "version": "1.2.1"
 }
