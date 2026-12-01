@@ -30,16 +30,53 @@ class FixiReportsCard extends HTMLElement {
     if (!Number.isInteger(this.config.max_reports) || this.config.max_reports < 1) {
       throw new Error("The Fixi reports card max_reports option must be a positive integer");
     }
+    this._renderKey = this._hass ? this._getRenderKey(this._hass) : undefined;
     this.render();
   }
 
   set hass(hass) {
+    const renderKey = this._getRenderKey(hass);
+    const shouldRender = renderKey !== this._renderKey;
     this._hass = hass;
-    this.render();
+    if (shouldRender) {
+      this._renderKey = renderKey;
+      this.render();
+    }
   }
 
   getCardSize() {
     return 4;
+  }
+
+  _getRenderKey(hass) {
+    const states = hass.states || {};
+    const registry = hass.entities || {};
+    const allowedEntities = this.config?.entities?.length
+      ? new Set(this.config.entities)
+      : null;
+    const relevantStates = Object.values(states)
+      .filter((state) => {
+        if (state.attributes?.fixiLastUpdatedSensor) {
+          return true;
+        }
+        return allowedEntities
+          ? allowedEntities.has(state.entity_id)
+          : registry[state.entity_id]?.platform === "fixi" ||
+              state.attributes?.publicID !== undefined;
+      })
+      .sort((left, right) => left.entity_id.localeCompare(right.entity_id));
+
+    return JSON.stringify([
+      hass.locale?.language,
+      hass.language,
+      relevantStates.map((state) => [
+        state.entity_id,
+        state.state,
+        state.last_changed,
+        state.last_updated,
+        state.attributes,
+      ]),
+    ]);
   }
 
   getGridOptions() {
@@ -82,7 +119,7 @@ class FixiReportsCard extends HTMLElement {
       .address { align-items: flex-start; color: var(--primary-text-color); display: flex; font-size: 0.9rem; font-weight: 500; gap: 7px; line-height: 1.4; }
       .address ha-icon { color: var(--secondary-text-color); flex: 0 0 auto; --mdc-icon-size: 17px; }
       .description { color: var(--primary-text-color); font-size: 0.9rem; line-height: 1.55; margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-      .description--clamped { -webkit-box-orient: vertical; -webkit-line-clamp: 4; display: -webkit-box; overflow: hidden; }
+      .description--clamped { -webkit-box-orient: vertical; -webkit-line-clamp: 4; display: -webkit-box; max-height: 6.2em; overflow: hidden; }
       .expand { align-self: flex-start; background: none; border: 0; color: var(--primary-color); cursor: pointer; font: inherit; font-size: 0.82rem; padding: 0; }
       .expand:hover { text-decoration: underline; }
       .meta { border-top: 1px solid var(--divider-color); display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 10px; }
@@ -93,10 +130,6 @@ class FixiReportsCard extends HTMLElement {
       .attachments button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
       .attachments img { height: 100%; object-fit: cover; transition: transform 160ms ease; width: 100%; }
       .attachments button:hover img { transform: scale(1.04); }
-      .attachment-dialog { background: var(--ha-card-background, var(--card-background-color)); border: 0; border-radius: 12px; color: var(--primary-text-color); max-height: 90vh; max-width: min(94vw, 1200px); overflow: auto; padding: 12px; }
-      .attachment-dialog::backdrop { background: rgba(0, 0, 0, 0.78); }
-      .attachment-dialog img { display: block; max-height: calc(90vh - 56px); max-width: 100%; object-fit: contain; }
-      .attachment-dialog button { background: none; border: 0; color: inherit; cursor: pointer; display: block; font: inherit; margin: 0 0 8px auto; padding: 4px 8px; }
       .empty { align-items: center; color: var(--secondary-text-color); display: flex; flex-direction: column; gap: 8px; grid-column: 1 / -1; padding: 36px 16px; text-align: center; }
       .empty ha-icon { --mdc-icon-size: 30px; }
       @media (max-width: 600px) {
@@ -123,6 +156,15 @@ class FixiReportsCard extends HTMLElement {
     title.textContent = this.config.title;
     const reports = this._getReports();
     const visibleReports = reports.slice(0, this.config.max_reports);
+    this._expandedDescriptions ??= new Set();
+    const visibleReportIds = new Set(
+      visibleReports.map((report) =>
+        String(report.attributes?.publicID || report.entity_id),
+      ),
+    );
+    this._expandedDescriptions = new Set(
+      [...this._expandedDescriptions].filter((id) => visibleReportIds.has(id)),
+    );
     const count = this._text(
       "span",
       "count",
@@ -263,16 +305,24 @@ class FixiReportsCard extends HTMLElement {
       );
       article.append(description);
       if (attributes.description.length > 240) {
-        description.classList.add("description--clamped");
+        const expanded = this._expandedDescriptions.has(reportId);
+        if (!expanded) {
+          description.classList.add("description--clamped");
+        }
         const expand = document.createElement("button");
         expand.className = "expand";
         expand.type = "button";
-        expand.textContent = "Show more";
+        expand.textContent = expanded ? "Show less" : "Show more";
         expand.addEventListener("click", () => {
-          const expanded = description.classList.toggle(
-            "description--clamped",
-          );
-          expand.textContent = expanded ? "Show more" : "Show less";
+          if (this._expandedDescriptions.has(reportId)) {
+            this._expandedDescriptions.delete(reportId);
+            description.classList.add("description--clamped");
+            expand.textContent = "Show more";
+          } else {
+            this._expandedDescriptions.add(reportId);
+            description.classList.remove("description--clamped");
+            expand.textContent = "Show less";
+          }
         });
         article.append(expand);
       }
@@ -333,8 +383,33 @@ class FixiReportsCard extends HTMLElement {
   }
 
   _showAttachment(url, alt) {
+    this._attachmentDialog?.close();
+
+    const viewer = document.createElement("div");
+    const viewerRoot = viewer.attachShadow({ mode: "open" });
+    const cardStyle = window.getComputedStyle(this);
+    for (const property of [
+      "--ha-card-background",
+      "--card-background-color",
+      "--primary-text-color",
+      "--primary-color",
+    ]) {
+      const value = cardStyle.getPropertyValue(property).trim();
+      if (value) {
+        viewer.style.setProperty(property, value);
+      }
+    }
+    viewer.style.color = cardStyle.color;
+    viewer.style.fontFamily = cardStyle.fontFamily;
+
+    const style = document.createElement("style");
+    style.textContent = `
+      dialog { background: var(--ha-card-background, var(--card-background-color)); border: 0; border-radius: 12px; color: var(--primary-text-color); max-height: 90vh; max-width: min(94vw, 1200px); overflow: auto; padding: 12px; }
+      dialog::backdrop { background: rgba(0, 0, 0, 0.78); }
+      img { display: block; max-height: calc(90vh - 56px); max-width: 100%; object-fit: contain; }
+      button { background: none; border: 0; color: inherit; cursor: pointer; display: block; font: inherit; margin: 0 0 8px auto; padding: 4px 8px; }
+    `;
     const dialog = document.createElement("dialog");
-    dialog.className = "attachment-dialog";
     dialog.setAttribute("aria-label", alt);
     const close = this._text("button", "", "Close");
     close.type = "button";
@@ -344,12 +419,33 @@ class FixiReportsCard extends HTMLElement {
     image.alt = alt;
     dialog.append(close, image);
     dialog.addEventListener("click", (event) => {
-      if (event.target === dialog) {
+      const bounds = dialog.getBoundingClientRect();
+      if (
+        event.target === dialog &&
+        (event.clientX < bounds.left ||
+          event.clientX > bounds.right ||
+          event.clientY < bounds.top ||
+          event.clientY > bounds.bottom)
+      ) {
         dialog.close();
       }
     });
-    dialog.addEventListener("close", () => dialog.remove(), { once: true });
-    this.shadowRoot.append(dialog);
+    const closeOnNavigation = () => dialog.close();
+    window.addEventListener("location-changed", closeOnNavigation);
+    dialog.addEventListener(
+      "close",
+      () => {
+        window.removeEventListener("location-changed", closeOnNavigation);
+        viewer.remove();
+        if (this._attachmentDialog === dialog) {
+          this._attachmentDialog = null;
+        }
+      },
+      { once: true },
+    );
+    viewerRoot.append(style, dialog);
+    document.body.append(viewer);
+    this._attachmentDialog = dialog;
     dialog.showModal();
   }
 
