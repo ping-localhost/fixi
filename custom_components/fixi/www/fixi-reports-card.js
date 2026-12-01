@@ -57,29 +57,35 @@ class FixiReportsCard extends HTMLElement {
     const updateSensor = Object.values(hass.states || {}).find(
       (state) => state.attributes?.fixiLastUpdatedSensor,
     );
+    const fallbackUpdateTime = reports.find(
+      (state) => state.attributes?.fixiLastUpdated,
+    )?.attributes.fixiLastUpdated;
 
     return JSON.stringify([
       hass.locale?.language,
       hass.language,
       reports.length,
-      updateSensor?.state,
-      visibleReports.map((state) => {
-        const attributes = state.attributes || {};
-        return [
-          state.entity_id,
-          state.state,
-          attributes.publicID,
-          attributes.categoryName,
-          attributes.address,
-          attributes.addressDetails,
-          attributes.description,
-          attributes.created,
-          attributes.likeCount,
-          attributes.hasComments,
-          attributes.attachments,
-          attributes.fixiLastUpdated,
-        ];
-      }),
+      updateSensor?.state || fallbackUpdateTime,
+      visibleReports.map((state) => this._getReportRenderKey(state, hass)),
+    ]);
+  }
+
+  _getReportRenderKey(state, hass = this._hass) {
+    const attributes = state.attributes || {};
+    return JSON.stringify([
+      state.entity_id,
+      hass?.locale?.language,
+      hass?.language,
+      state.state,
+      attributes.publicID,
+      attributes.categoryName,
+      attributes.address,
+      attributes.addressDetails,
+      attributes.description,
+      attributes.created,
+      attributes.likeCount,
+      attributes.hasComments,
+      this.config?.show_attachments ? attributes.attachments : null,
     ]);
   }
 
@@ -151,13 +157,17 @@ class FixiReportsCard extends HTMLElement {
       content.className = "card-content";
       this.shadowRoot.append(content);
     }
-    content.replaceChildren();
+    if (
+      !this._cardElements ||
+      this._cardElements.card.getRootNode() !== this.shadowRoot
+    ) {
+      this._cardElements = this._createCardElements(content);
+    }
 
-    const card = document.createElement("ha-card");
-    const header = document.createElement("div");
-    header.className = "card-header";
-    const title = document.createElement("h1");
-    title.textContent = this.config.title;
+    const { title, headerMeta, list } = this._cardElements;
+    if (title.textContent !== this.config.title) {
+      title.textContent = this.config.title;
+    }
     const reports = this._getReports();
     const visibleReports = reports.slice(0, this.config.max_reports);
     this._expandedDescriptions ??= new Set();
@@ -169,52 +179,107 @@ class FixiReportsCard extends HTMLElement {
     this._expandedDescriptions = new Set(
       [...this._expandedDescriptions].filter((id) => visibleReportIds.has(id)),
     );
-    const count = this._text(
-      "span",
-      "count",
+    const count =
       reports.length > visibleReports.length
         ? `Showing ${visibleReports.length} of ${reports.length}`
-        : `${reports.length} ${reports.length === 1 ? "report" : "reports"}`,
-    );
-    const headerMeta = this._text("div", "header-meta", "");
-    headerMeta.append(count);
+        : `${reports.length} ${reports.length === 1 ? "report" : "reports"}`;
+    this._setHeaderMeta(headerMeta, "count", count, "count");
     const lastRefresh = this._getLastUpdated(reports);
-    if (lastRefresh) {
-      headerMeta.append(
-        this._text("span", "updated", `Last refresh ${this._formatDate(lastRefresh)}`),
-      );
-    }
+    this._setHeaderMeta(
+      headerMeta,
+      "refresh",
+      lastRefresh ? `Last refresh ${this._formatDate(lastRefresh)}` : null,
+      "updated",
+    );
     const latestReportDate = this._getLatestReportDate(reports);
-    if (latestReportDate) {
-      headerMeta.append(
-        this._text(
-          "span",
-          "updated",
-          `Latest report ${this._formatDate(latestReportDate)}`,
-        ),
-      );
-    }
-    header.append(title, headerMeta);
-    card.append(header);
+    this._setHeaderMeta(
+      headerMeta,
+      "latest-report",
+      latestReportDate
+        ? `Latest report ${this._formatDate(latestReportDate)}`
+        : null,
+      "updated",
+    );
+    this._reconcileReports(list, visibleReports);
+  }
 
+  _createCardElements(content) {
+    const card = document.createElement("ha-card");
+    const header = document.createElement("div");
+    header.className = "card-header";
+    const title = document.createElement("h1");
+    const headerMeta = this._text("div", "header-meta", "");
+    header.append(title, headerMeta);
     const list = document.createElement("div");
     list.className = "reports";
+    card.append(header, list);
+    content.append(card);
+    return { card, title, headerMeta, list };
+  }
+
+  _setHeaderMeta(container, key, value, className) {
+    let element = container.querySelector(`[data-meta="${key}"]`);
+    if (value === null) {
+      element?.remove();
+      return;
+    }
+    if (!element) {
+      element = this._text("span", className, value);
+      element.dataset.meta = key;
+      container.append(element);
+    } else if (element.textContent !== value) {
+      element.textContent = value;
+    }
+  }
+
+  _reconcileReports(list, reports) {
     if (!reports.length) {
+      this._reportRenderKeys = new Map();
+      if (
+        list.childElementCount === 1 &&
+        list.firstElementChild.classList.contains("empty")
+      ) {
+        return;
+      }
       const empty = document.createElement("div");
       empty.className = "empty";
       const icon = document.createElement("ha-icon");
       icon.setAttribute("icon", "mdi:clipboard-text-search-outline");
       icon.setAttribute("aria-hidden", "true");
       empty.append(icon, this._text("span", "", "No Fixi reports found."));
-      list.append(empty);
-    } else {
-      visibleReports.forEach((report) => {
-        list.append(this._renderReport(report));
-      });
+      list.replaceChildren(empty);
+      return;
     }
 
-    card.append(list);
-    content.append(card);
+    const existing = new Map(
+      [...list.children]
+        .filter((element) => element.matches("article.report"))
+        .map((element) => [element.dataset.entityId, element]),
+    );
+    const previousKeys = this._reportRenderKeys || new Map();
+    const nextKeys = new Map();
+    const articles = reports.map((report) => {
+      const entityId = report.entity_id;
+      const renderKey = this._getReportRenderKey(report);
+      let article = existing.get(entityId);
+      if (!article || previousKeys.get(entityId) !== renderKey) {
+        article = this._renderReport(report);
+        article.dataset.entityId = entityId;
+      }
+      nextKeys.set(entityId, renderKey);
+      return article;
+    });
+
+    articles.forEach((article, index) => {
+      const current = list.children[index];
+      if (current !== article) {
+        list.insertBefore(article, current || null);
+      }
+    });
+    while (list.childElementCount > articles.length) {
+      list.lastElementChild.remove();
+    }
+    this._reportRenderKeys = nextKeys;
   }
 
   _getReports(hass = this._hass) {
