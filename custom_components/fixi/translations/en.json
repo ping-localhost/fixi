@@ -22,26 +22,26 @@
           "update_interval": "How often to fetch Fixi reports. Choose between 5 minutes and 24 hours."
         }
       }
-    },
-    "options": {
-      "step": {
-        "init": {
-          "title": "Fixi settings",
-          "description": "Choose the location and report limits.",
-          "data": {
-            "latitude": "Latitude",
-            "longitude": "Longitude",
-            "radius": "Search radius (meters)",
-            "count": "Maximum reports",
-            "update_interval": "Update interval (minutes)"
-          },
-          "data_description": {
-            "latitude": "Latitude of the location to search around.",
-            "longitude": "Longitude of the location to search around.",
-            "radius": "Maximum distance from the location, in meters.",
-            "count": "Maximum number of nearby reports to fetch.",
-            "update_interval": "How often to fetch Fixi reports. Choose between 5 minutes and 24 hours."
-          }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Fixi settings",
+        "description": "Choose the location and report limits.",
+        "data": {
+          "latitude": "Latitude",
+          "longitude": "Longitude",
+          "radius": "Search radius (meters)",
+          "count": "Maximum reports",
+          "update_interval": "Update interval (minutes)"
+        },
+        "data_description": {
+          "latitude": "Latitude of the location to search around.",
+          "longitude": "Longitude of the location to search around.",
+          "radius": "Maximum distance from the location, in meters.",
+          "count": "Maximum number of nearby reports to fetch.",
+          "update_interval": "How often to fetch Fixi reports. Choose between 5 minutes and 24 hours."
         }
       }
     }

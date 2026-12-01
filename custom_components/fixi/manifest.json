@@ -7,8 +7,8 @@
     "dependencies": ["http"],
     "documentation": "https://github.com/ping-localhost/fixi",
     "integration_type": "service",
-    "issue_tracker": "https://github.com/ping-localhost/fixi/issues",
     "iot_class": "cloud_polling",
+    "issue_tracker": "https://github.com/ping-localhost/fixi/issues",
     "loggers": ["custom_components.fixi"],
     "version": "1.2.1"
 }
