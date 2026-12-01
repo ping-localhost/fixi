@@ -49,33 +49,37 @@ class FixiReportsCard extends HTMLElement {
   }
 
   _getRenderKey(hass) {
-    const states = hass.states || {};
-    const registry = hass.entities || {};
-    const allowedEntities = this.config?.entities?.length
-      ? new Set(this.config.entities)
-      : null;
-    const relevantStates = Object.values(states)
-      .filter((state) => {
-        if (state.attributes?.fixiLastUpdatedSensor) {
-          return true;
-        }
-        return allowedEntities
-          ? allowedEntities.has(state.entity_id)
-          : registry[state.entity_id]?.platform === "fixi" ||
-              state.attributes?.publicID !== undefined;
-      })
-      .sort((left, right) => left.entity_id.localeCompare(right.entity_id));
+    const reports = this._getReports(hass);
+    const visibleReports = reports.slice(
+      0,
+      this.config?.max_reports || reports.length,
+    );
+    const updateSensor = Object.values(hass.states || {}).find(
+      (state) => state.attributes?.fixiLastUpdatedSensor,
+    );
 
     return JSON.stringify([
       hass.locale?.language,
       hass.language,
-      relevantStates.map((state) => [
-        state.entity_id,
-        state.state,
-        state.last_changed,
-        state.last_updated,
-        state.attributes,
-      ]),
+      reports.length,
+      updateSensor?.state,
+      visibleReports.map((state) => {
+        const attributes = state.attributes || {};
+        return [
+          state.entity_id,
+          state.state,
+          attributes.publicID,
+          attributes.categoryName,
+          attributes.address,
+          attributes.addressDetails,
+          attributes.description,
+          attributes.created,
+          attributes.likeCount,
+          attributes.hasComments,
+          attributes.attachments,
+          attributes.fixiLastUpdated,
+        ];
+      }),
     ]);
   }
 
@@ -180,13 +184,13 @@ class FixiReportsCard extends HTMLElement {
         this._text("span", "updated", `Last refresh ${this._formatDate(lastRefresh)}`),
       );
     }
-    const lastReportChange = this._getLastReportChange(reports);
-    if (lastReportChange) {
+    const latestReportDate = this._getLatestReportDate(reports);
+    if (latestReportDate) {
       headerMeta.append(
         this._text(
           "span",
           "updated",
-          `Last report change ${this._formatDate(lastReportChange)}`,
+          `Latest report ${this._formatDate(latestReportDate)}`,
         ),
       );
     }
@@ -213,9 +217,13 @@ class FixiReportsCard extends HTMLElement {
     content.append(card);
   }
 
-  _getReports() {
-    const states = this._hass.states || {};
-    const registry = this._hass.entities || {};
+  _getReports(hass = this._hass) {
+    if (!this.config || !hass) {
+      return [];
+    }
+
+    const states = hass.states || {};
+    const registry = hass.entities || {};
     const allowedEntities = this.config.entities?.length
       ? new Set(this.config.entities)
       : null;
@@ -254,10 +262,10 @@ class FixiReportsCard extends HTMLElement {
     return Number.isNaN(timestamp) ? null : new Date(timestamp).toISOString();
   }
 
-  _getLastReportChange(reports) {
+  _getLatestReportDate(reports) {
     let latest = null;
     reports.forEach((state) => {
-      const timestamp = Date.parse(state.last_updated || "");
+      const timestamp = Date.parse(state.attributes?.created || "");
       if (!Number.isNaN(timestamp) && (latest === null || timestamp > latest)) {
         latest = timestamp;
       }
